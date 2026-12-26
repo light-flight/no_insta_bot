@@ -1,0 +1,12 @@
+# Local secrets
+.env
+.env.*
+!.env.example
+.envrc
+.env~
+*.swp
+telegram-token
+*.pem
+*.key
+/no-insta-bot
+/no_insta_bot

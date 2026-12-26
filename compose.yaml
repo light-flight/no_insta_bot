@@ -1,0 +1,24 @@
+services:
+  bot:
+    build: .
+    user: "${BOT_UID:-65532}:65532"
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    cpus: 0.5
+    mem_limit: 128m
+    pids_limit: 64
+    environment:
+      TELEGRAM_BOT_TOKEN_FILE: /run/secrets/telegram
+    secrets: [telegram]
+    volumes:
+      - /etc/ssl/certs/ca-certificates.crt:/etc/ssl/certs/ca-certificates.crt:ro
+    logging:
+      options:
+        max-size: "5m"
+        max-file: "2"
+
+secrets:
+  telegram:
+    file: ./telegram-token
