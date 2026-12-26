@@ -126,16 +126,16 @@ func (b bot) forward(ctx context.Context, chat int64, text string) error {
 	if err != nil {
 		return err
 	}
-	raw, err := reelURL(lookup, code)
+	clip, err := lookupReel(lookup, code)
 	if err != nil {
 		return err
 	}
 	transfer, done := context.WithTimeout(ctx, 60*time.Second)
 	defer done()
-	video, err := openVideo(transfer, raw)
+	video, err := openVideo(transfer, clip.URL)
 	if err != nil {
 		return err
 	}
 	defer video.Body.Close()
-	return b.sendVideo(transfer, chat, video)
+	return b.sendVideo(transfer, chat, clip, video)
 }

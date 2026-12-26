@@ -71,8 +71,14 @@ func cdnURL(raw string) bool {
 	return strings.HasSuffix(host, ".cdninstagram.com") || strings.HasSuffix(host, ".fbcdn.net") || strings.HasSuffix(host, ".instagram.com")
 }
 
+type reel struct {
+	URL    string
+	Width  int
+	Height int
+}
+
 // Decode only the requested post. Related posts can appear in the same page.
-func extract(r io.Reader, code string) (string, error) {
+func extract(r io.Reader, code string) (reel, error) {
 	page := bufio.NewScanner(io.LimitReader(r, 4<<20))
 	page.Buffer(make([]byte, 32<<10), 4<<20)
 	page.Split(func(data []byte, eof bool) (int, []byte, error) {
@@ -92,9 +98,9 @@ func extract(r io.Reader, code string) (string, error) {
 				Clip struct {
 					Code   string `json:"code"`
 					Type   int    `json:"media_type"`
-					Videos []struct {
-						URL string `json:"url"`
-					} `json:"video_versions"`
+					Width  int    `json:"original_width"`
+					Height int    `json:"original_height"`
+					Videos []reel `json:"video_versions"`
 				} `json:"if_not_gated_logged_out"`
 			}
 			dec := json.NewDecoder(bytes.NewReader(block[match[1]-1:]))
@@ -103,22 +109,25 @@ func extract(r io.Reader, code string) (string, error) {
 			}
 			for _, video := range post.Clip.Videos {
 				if cdnURL(video.URL) {
-					return video.URL, nil
+					if video.Width <= 0 || video.Height <= 0 {
+						video.Width, video.Height = post.Clip.Width, post.Clip.Height
+					}
+					return video, nil
 				}
 			}
 		}
 	}
-	return "", unavailable
+	return reel{}, unavailable
 }
 
-func reelURL(ctx context.Context, code string) (string, error) {
+func lookupReel(ctx context.Context, code string) (reel, error) {
 	resp, err := get(ctx, "https://www.instagram.com/p/"+code+"/")
 	if err != nil {
-		return "", unavailable
+		return reel{}, unavailable
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return "", unavailable
+		return reel{}, unavailable
 	}
 	return extract(resp.Body, code)
 }

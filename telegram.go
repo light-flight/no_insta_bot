@@ -1,12 +1,14 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"mime/multipart"
 	"net/http"
 	"net/textproto"
@@ -69,9 +71,19 @@ func (b bot) call(ctx context.Context, method string, fields map[string]any) (re
 	return b.request(ctx, method, "application/json", bytes.NewReader(data), int64(len(data)))
 }
 
-func (b bot) sendVideo(ctx context.Context, chat int64, video *http.Response) error {
-	// Buffer only the multipart framing. Knowing the exact length lets us
-	// forward the CDN body as it arrives, without a file or a copy goroutine.
+func (b bot) sendVideo(ctx context.Context, chat int64, clip reel, video *http.Response) error {
+	// Peek leaves all MP4 bytes in the stream. Prefer the selected file's
+	// display size over the original upload's resolution from Instagram.
+	const probe = 64 << 10
+	stream := bufio.NewReaderSize(video.Body, probe)
+	prefix, err := stream.Peek(min(probe, int(video.ContentLength)))
+	if err != nil {
+		return unavailable
+	}
+	width, height, seconds := mp4Metadata(prefix)
+	if width <= 0 || height <= 0 {
+		width, height = clip.Width, clip.Height
+	}
 	var buf bytes.Buffer
 	w := multipart.NewWriter(&buf)
 	if err := w.WriteField("chat_id", strconv.FormatInt(chat, 10)); err != nil {
@@ -80,7 +92,20 @@ func (b bot) sendVideo(ctx context.Context, chat int64, video *http.Response) er
 	if err := w.WriteField("supports_streaming", "true"); err != nil {
 		return err
 	}
-	_, err := w.CreatePart(textproto.MIMEHeader{
+	if width > 0 && height > 0 {
+		if err := w.WriteField("width", strconv.Itoa(width)); err != nil {
+			return err
+		}
+		if err := w.WriteField("height", strconv.Itoa(height)); err != nil {
+			return err
+		}
+	}
+	if seconds > 0 {
+		if err := w.WriteField("duration", strconv.Itoa(seconds)); err != nil {
+			return err
+		}
+	}
+	_, err = w.CreatePart(textproto.MIMEHeader{
 		"Content-Disposition": {`form-data; name="video"; filename="reel.mp4"`},
 		"Content-Type":        {"video/mp4"},
 	})
@@ -91,7 +116,14 @@ func (b bot) sendVideo(ctx context.Context, chat int64, video *http.Response) er
 	if err := w.Close(); err != nil {
 		return err
 	}
-	body := io.MultiReader(bytes.NewReader(buf.Bytes()[:split]), video.Body, bytes.NewReader(buf.Bytes()[split:]))
-	_, err = b.request(ctx, "sendVideo", w.FormDataContentType(), body, int64(buf.Len())+video.ContentLength)
-	return err
+	body := io.MultiReader(bytes.NewReader(buf.Bytes()[:split]), stream, bytes.NewReader(buf.Bytes()[split:]))
+	result, err := b.request(ctx, "sendVideo", w.FormDataContentType(), body, int64(buf.Len())+video.ContentLength)
+	if err != nil {
+		return err
+	}
+	var sent struct{ Video struct{ Width, Height int } }
+	if json.Unmarshal(result.Result, &sent) == nil && sent.Video.Width > 0 {
+		log.Printf("Video size: requested %dx%d, Telegram %dx%d", width, height, sent.Video.Width, sent.Video.Height)
+	}
+	return nil
 }

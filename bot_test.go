@@ -45,6 +45,7 @@ func TestCDN(t *testing.T) {
 }
 
 const post = `"xig_polaris_media":{"code":"Abcde","if_not_gated_logged_out":{"code":"Abcde","media_type":2,
+"original_width":1080,"original_height":1920,
 "video_versions":[{"url":"https://example.org/v.mp4"},{"url":"https:\/\/a.cdninstagram.com\/v.mp4?a=b\u0026c=d"}]}}`
 const direct = "https://a.cdninstagram.com/v.mp4?a=b&c=d"
 
@@ -54,8 +55,8 @@ func TestExtract(t *testing.T) {
 		t.Fatal("unrelated video")
 	}
 	data := other + "</script><script>" + post + "</script>"
-	if got, err := extract(strings.NewReader(data), "Abcde"); err != nil || got != direct {
-		t.Fatalf("got %q (%v)", got, err)
+	if got, err := extract(strings.NewReader(data), "Abcde"); err != nil || got != (reel{direct, 1080, 1920}) {
+		t.Fatalf("got %+v (%v)", got, err)
 	}
 }
 
@@ -74,7 +75,7 @@ func response(kind, data string) *http.Response {
 
 // Check the actual outgoing multipart stream including its declared size.
 func TestForward(t *testing.T) {
-	const video = "\x00\x00\x00\x1cftypisom_video_data"
+	video := string(testMovie(720, 1280, 0, false)) + strings.Repeat("data", 20000)
 	sent := false
 	mock(t, func(r *http.Request) (*http.Response, error) {
 		switch r.URL.String() {
@@ -101,7 +102,10 @@ func TestForward(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer form.RemoveAll()
-			if len(form.Value) != 2 || form.Value["chat_id"][0] != "123" || form.Value["supports_streaming"][0] != "true" {
+			if len(form.Value) != 5 || form.Value["chat_id"][0] != "123" || form.Value["supports_streaming"][0] != "true" {
+				t.Fatal(form.Value)
+			}
+			if form.Value["width"][0] != "720" || form.Value["height"][0] != "1280" || form.Value["duration"][0] != "73" {
 				t.Fatal(form.Value)
 			}
 			part := form.File["video"][0]
