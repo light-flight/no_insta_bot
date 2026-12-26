@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Disable tracing before reading secrets, even when invoked with bash -x.
+set +x
 set -euo pipefail
 cd "$(dirname "$0")"
 
