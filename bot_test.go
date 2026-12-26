@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"mime"
@@ -79,6 +80,9 @@ func TestForward(t *testing.T) {
 	sent := false
 	mock(t, func(r *http.Request) (*http.Response, error) {
 		switch r.URL.String() {
+		case "https://api.example/sendChatAction":
+			t.Error("fast upload should not show a status")
+			return response("application/json", `{"ok":true,"result":true}`), nil
 		case "https://www.instagram.com/share/reel/Share123/":
 			resp := response("text/html", "")
 			resp.StatusCode = 302
@@ -126,6 +130,85 @@ func TestForward(t *testing.T) {
 	err := (bot{"https://api.example/"}).forward(context.Background(), 123, "https://instagram.com/share/reel/Share123/")
 	if err != nil || !sent {
 		t.Fatal("forward failed", err)
+	}
+}
+
+func TestUploadStatusDuringSlowForward(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	start := time.Now()
+	var actions []time.Duration
+	refreshed := make(chan struct{})
+	stopped := make(chan struct{})
+	mock(t, func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Path {
+		case "/p/Abcde/":
+			return response("text/html", post), nil
+		case "/v.mp4":
+			return response("video/mp4", "test video content"), nil
+		case "/sendVideo":
+			select {
+			case <-refreshed:
+				return response("application/json", `{"ok":true,"result":{}}`), nil
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		case "/sendChatAction":
+			var fields struct {
+				Chat   int64  `json:"chat_id"`
+				Action string `json:"action"`
+			}
+			if json.NewDecoder(r.Body).Decode(&fields) != nil || fields.Chat != 123 || fields.Action != "upload_video" {
+				t.Errorf("unexpected action: %+v", fields)
+			}
+			actions = append(actions, time.Since(start))
+			if len(actions) == 2 {
+				close(refreshed)
+				<-r.Context().Done()
+				close(stopped)
+				return nil, r.Context().Err()
+			}
+			return response("application/json", `{"ok":true,"result":true}`), nil
+		default:
+			return nil, fmt.Errorf("unexpected request %s", r.URL)
+		}
+	})
+	b := bot{"https://api.example/"}
+	if err := b.forward(ctx, 123, "https://instagram.com/reel/Abcde/"); err != nil {
+		t.Fatal(err)
+	}
+	if len(actions) != 2 || actions[0] < 500*time.Millisecond || actions[1]-actions[0] < 3900*time.Millisecond {
+		t.Fatalf("unexpected action timing: %v", actions)
+	}
+	select {
+	case <-stopped:
+	default:
+		t.Fatal("status request still running after upload")
+	}
+}
+
+func TestUploadStatusStopsOnLookupFailure(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	started := make(chan struct{})
+	mock(t, func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/sendChatAction" {
+			close(started)
+			<-r.Context().Done()
+			if r.Context().Err() != context.Canceled {
+				t.Error("expected cancellation on lookup failure")
+			}
+			return nil, r.Context().Err()
+		}
+		select {
+		case <-started:
+			return response("text/html", "unavailable"), nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	})
+	if err := (bot{"https://api.example/"}).forward(ctx, 123, "https://instagram.com/reel/Abcde/"); err != unavailable || ctx.Err() != nil {
+		t.Fatalf("unexpected result: %v, %v", err, ctx.Err())
 	}
 }
 

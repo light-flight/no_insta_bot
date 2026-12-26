@@ -120,6 +120,9 @@ func (b bot) handle(ctx context.Context, chat int64, text string, action decisio
 }
 
 func (b bot) forward(ctx context.Context, chat int64, text string) error {
+	stopStatus := b.startUploadStatus(ctx, chat)
+	defer stopStatus()
+
 	lookup, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
 	code, err := shortcode(lookup, text)

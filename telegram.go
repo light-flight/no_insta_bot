@@ -71,6 +71,37 @@ func (b bot) call(ctx context.Context, method string, fields map[string]any) (re
 	return b.request(ctx, method, "application/json", bytes.NewReader(data), int64(len(data)))
 }
 
+// Telegram clears the action on the next message or after five seconds.
+func (b bot) startUploadStatus(parent context.Context, chat int64) func() {
+	ctx, cancel := context.WithCancel(parent)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		timer := time.NewTimer(500 * time.Millisecond)
+		defer timer.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-timer.C:
+			}
+			timer.Reset(4 * time.Second)
+			request, stop := context.WithTimeout(ctx, 2*time.Second)
+			_, err := b.call(request, "sendChatAction", map[string]any{
+				"chat_id": chat, "action": "upload_video",
+			})
+			stop()
+			if err != nil {
+				return // Status is optional, even if Telegram rate-limits it.
+			}
+		}
+	}()
+	return func() {
+		cancel()
+		<-done
+	}
+}
+
 func (b bot) sendVideo(ctx context.Context, chat int64, clip reel, video *http.Response) error {
 	// Peek leaves all MP4 bytes in the stream. Prefer the selected file's
 	// display size over the original upload's resolution from Instagram.
